@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>m2c 局域网互传</title>
+<style>
+  :root { --pri:#2563eb; --bg:#f4f5f7; --card:#fff; --text:#1f2328; --sub:#6b7280;
+          --ok:#16a34a; --err:#dc2626; --bd:#e5e7eb; }
+  * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
+  body { font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+         background:var(--bg); color:var(--text); min-height:100vh; }
+  header { background:#1e293b; color:#fff; padding:10px 14px; display:flex;
+           align-items:center; gap:10px; flex-wrap:wrap; }
+  header h1 { font-size:16px; font-weight:600; margin-right:auto; }
+  header .nick { display:flex; align-items:center; gap:6px; font-size:13px; color:#cbd5e1; }
+  header input { background:#0f172a; color:#fff; border:1px solid #334155; border-radius:6px;
+                 padding:5px 8px; font-size:13px; width:120px; }
+  main { display:grid; grid-template-columns:320px 1fr; gap:12px; padding:12px; max-width:1100px; margin:0 auto; }
+  @media (max-width:860px){ main{grid-template-columns:1fr; padding:8px; gap:8px;} }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:12px;
+          padding:14px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
+  .card h2 { font-size:14px; color:var(--sub); font-weight:600; margin-bottom:10px; letter-spacing:.5px; }
+  /* 在线设备 */
+  .dev { display:flex; align-items:center; gap:8px; padding:8px 10px; border:1px solid var(--bd);
+         border-radius:8px; margin-bottom:8px; font-size:14px; }
+  .dev .dot { width:9px; height:9px; border-radius:50%; background:var(--ok); flex:none; }
+  .dev .tag { font-size:11px; color:var(--sub); border:1px solid var(--bd); border-radius:4px; padding:1px 5px; }
+  .dev .ip { margin-left:auto; color:var(--sub); font-size:12px; }
+  .empty { color:var(--sub); font-size:13px; padding:8px 4px; }
+  /* 二维码 */
+  .qr { text-align:center; margin-top:6px; }
+  .qr img { width:150px; height:150px; border:1px solid var(--bd); border-radius:8px; background:#fff; padding:6px; }
+  .qr .url { font-size:12px; color:var(--sub); margin-top:6px; word-break:break-all; user-select:all; }
+  @media (max-width:860px){ .qr { display:none; } }   /* 手机页面不需要二维码 */
+  /* 传输区 */
+  .drop { border:2px dashed #cbd5e1; border-radius:10px; padding:18px 10px; text-align:center;
+          color:var(--sub); font-size:13px; cursor:pointer; transition:.15s; }
+  .drop:hover,.drop.over { border-color:var(--pri); color:var(--pri); background:#eff6ff; }
+  .fileinfo { font-size:13px; margin:8px 2px; word-break:break-all; }
+  select,button { font-size:14px; border-radius:8px; border:1px solid var(--bd);
+                  padding:8px 14px; cursor:pointer; }
+  select { background:#fff; width:100%; margin:6px 0; }
+  .btn { background:var(--pri); color:#fff; border:none; }
+  .btn:disabled { background:#9ca3af; cursor:not-allowed; }
+  .btn.ghost { background:#fff; color:var(--text); }
+  .btn.danger { background:#fff; color:var(--err); border-color:#fecaca; }
+  .btn.ok { background:var(--ok); border:none; color:#fff; }
+  /* 进度 */
+  .prog { margin-top:12px; display:none; }
+  .prog .nm { font-size:13px; word-break:break-all; margin-bottom:6px; display:flex; justify-content:space-between; gap:8px;}
+  .bar { height:10px; background:#e5e7eb; border-radius:99px; overflow:hidden; }
+  .fill { height:100%; width:0%; background:var(--pri); transition:width .2s; }
+  .prog .st { font-size:12px; color:var(--sub); margin-top:5px; }
+  /* 文本消息 */
+  .msgs { height:190px; overflow-y:auto; border:1px solid var(--bd); border-radius:10px;
+          padding:8px; margin-bottom:8px; background:#fafafa; }
+  .msg { max-width:80%; padding:7px 10px; border-radius:10px; font-size:14px; margin-bottom:8px;
+         word-break:break-all; white-space:pre-wrap; position:relative; }
+  .msg .who { font-size:10px; color:var(--sub); margin-bottom:2px; }
+  .msg.mine { margin-left:auto; background:#dbeafe; border:1px solid #bfdbfe; }
+  .msg.theirs { background:#fff; border:1px solid var(--bd); }
+  .msg .cp { position:absolute; right:2px; bottom:2px; font-size:10px; color:var(--pri);
+             background:none; border:none; padding:2px 6px; }
+  .msg a { color:var(--pri); }
+  .textrow { display:flex; gap:8px; }
+  .textrow input { flex:1; border:1px solid var(--bd); border-radius:8px; padding:9px 10px; font-size:14px; }
+  .count { font-size:11px; color:var(--sub); text-align:right; margin-top:3px; }
+  /* 弹窗 */
+  .mask { display:none; position:fixed; inset:0; background:rgba(15,23,42,.45); z-index:50;
+          align-items:center; justify-content:center; padding:16px; }
+  .mask.show { display:flex; }
+  .modal { background:#fff; border-radius:14px; max-width:520px; width:100%; max-height:88vh;
+           overflow-y:auto; padding:16px; }
+  .modal h3 { font-size:16px; margin-bottom:8px; }
+  .modal .meta { font-size:13px; color:var(--sub); margin-bottom:10px; line-height:1.6; word-break:break-all; }
+  .modal .row { display:flex; gap:8px; margin-top:12px; }
+  .modal .row button { flex:1; }
+  /* 目录浏览器 */
+  .browser { border:1px solid var(--bd); border-radius:8px; overflow:hidden; margin:8px 0; }
+  .bpath { display:flex; align-items:center; gap:6px; background:#f1f5f9; padding:6px 8px; font-size:12px; }
+  .bpath span { flex:1; word-break:break-all; }
+  .bpath button { padding:2px 8px; font-size:12px; }
+  .blist { max-height:150px; overflow-y:auto; }
+  .brow { padding:7px 10px; font-size:13px; cursor:pointer; border-top:1px solid #f1f5f9; }
+  .brow:hover { background:#eff6ff; }
+  .resume { display:none; background:#fefce8; border:1px solid #fde047; color:#854d0e;
+            font-size:12px; border-radius:8px; padding:6px 8px; margin:6px 0; }
+  .resume label { display:flex; align-items:center; gap:6px; cursor:pointer; }
+  /* toast */
+  #toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:#1f2328;
+           color:#fff; font-size:13px; padding:9px 16px; border-radius:8px; opacity:0;
+           pointer-events:none; transition:.25s; z-index:99; max-width:90vw; }
+  #toast.show { opacity:.95; }
+</style>
+</head>
+<body>
+<header>
+  <h1>📱↔🖥 m2c 局域网互传</h1>
+  <label class="nick">我的名字
+    <input id="nickname" maxlength="40" spellcheck="false">
+  </label>
+</header>
+
+<main>
+  <!-- 左栏：在线设备 + 二维码 -->
+  <section class="card">
+    <h2>在线设备</h2>
+    <div id="devList"></div>
+    <div class="qr">
+      <h2 style="margin-top:12px">手机扫码打开</h2>
+      <img id="qrImg" alt="QR">
+      <div class="url" id="lanUrl"></div>
+    </div>
+  </section>
+
+  <!-- 右栏：传输 + 文本 -->
+  <section>
+    <div class="card">
+      <h2>发送文件</h2>
+      <div class="drop" id="dropZone">点击选择文件，或把文件拖到这里</div>
+      <input type="file" id="fileInput" hidden>
+      <div class="fileinfo" id="fileInfo"></div>
+      <select id="targetSelect"></select>
+      <button class="btn" id="sendBtn" disabled>发送给对方</button>
+
+      <div class="prog" id="progPanel">
+        <div class="nm"><span id="progName"></span><button class="btn danger" id="progCancel" style="padding:2px 10px;font-size:12px">取消</button></div>
+        <div class="bar"><div class="fill" id="progFill"></div></div>
+        <div class="st" id="progState"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <h2>发送短文本（如网址）</h2>
+      <div class="msgs" id="msgList"></div>
+      <div class="textrow">
+        <input id="textInput" maxlength="1000" placeholder="粘贴网址或输入文字，直接发给对方…">
+        <button class="btn" id="textSend">发送</button>
+      </div>
+      <div class="count"><span id="textCount">0</span>/1000</div>
+    </div>
+  </section>
+</main>
+
+<!-- 接收确认弹窗 -->
+<div class="mask" id="offerMask">
+  <div class="modal">
+    <h3>📨 有设备想发文件给你</h3>
+    <div class="meta" id="offerMeta"></div>
+
+    <!-- PC 侧：选保存目录 -->
+    <div id="pcSaveBox" style="display:none">
+      <div class="browser">
+        <div class="bpath"><button class="btn ghost" id="browseUp">⬆ 上级</button><span id="browsePath"></span></div>
+        <div class="blist" id="browseList"></div>
+      </div>
+      <label style="font-size:13px">文件名
+        <input id="saveName" style="width:100%;margin-top:4px;border:1px solid var(--bd);border-radius:6px;padding:8px">
+      </label>
+      <div class="resume" id="resumeBox">
+        <label><input type="checkbox" id="resumeChk" checked> 检测到未完成的传输（已完成 <b id="resumeDone"></b>），从断点继续</label>
+      </div>
+    </div>
+    <div id="phoneSaveHint" style="display:none;font-size:13px;color:var(--sub)">接受后，浏览器会把文件下载到手机默认下载目录（iOS 可在「下载」中「存储到文件」）。</div>
+
+    <div class="row">
+      <button class="btn danger" id="offerReject">拒绝</button>
+      <button class="btn ok" id="offerAccept">接受</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const CHUNK = 4 * 1024 * 1024;
+const IS_PC = ["127.0.0.1", "localhost", "::1"].includes(location.hostname);
+
+/* ========== 设备身份 ========== */
+const deviceId = localStorage.m2c_device_id ||
+  (localStorage.m2c_device_id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)));
+const DEFAULT_NAME = (IS_PC ? "PC-" : "手机-") + Math.random().toString(16).slice(2, 6);
+let myName = localStorage.m2c_name || (localStorage.m2c_name = DEFAULT_NAME);
+$("nickname").value = myName;
+
+/* ========== 工具 ========== */
+function fmtSize(n){ if(n<1024) return n+"B"; const u=["KB","MB","GB","TB"]; let i=-1; do{ n/=1024; i++; }while(n>=1024 && i<u.length-1); return n.toFixed(n<10?1:0)+u[i]; }
+function esc(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function linkify(s){ const e = esc(s); return e.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>'); }
+let toastTimer;
+function toast(msg){ const t = $("toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 3500); }
+
+/* ========== 提示音（Web Audio 现场合成，无需素材） ========== */
+let audioCtx = null;
+function audio(){
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === "suspended") audioCtx.resume();
+  return audioCtx;
+}
+function tone(freq, start, dur, type = "sine", peak = 0.25){
+  const c = audio(), o = c.createOscillator(), g = c.createGain();
+  o.type = type; o.frequency.value = freq;
+  o.connect(g); g.connect(c.destination);
+  const t = c.currentTime + start;
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(peak, t + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+function sfx(kind){
+  try {
+    if (kind === "success") { tone(880, 0, 0.18); tone(1318.5, 0.16, 0.4); }       // 叮—咚
+    else { tone(220, 0, 0.22, "square", 0.12); tone(155.6, 0.2, 0.35, "square", 0.12); } // 低蜂鸣
+  } catch (e) { /* 静音环境不打扰 */ }
+}
+// 手机浏览器需先有用户手势才能出声：首个点击/触摸时初始化
+window.addEventListener("pointerdown", () => { try { audio(); } catch (e) {} }, { once: true });
+function copyText(t){
+  if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(t).then(()=>toast("已复制")); return; }
+  const ta = document.createElement("textarea"); ta.value = t; ta.style.cssText = "position:fixed;opacity:0";
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand("copy"); toast("已复制"); } catch(e){ toast("复制失败，请手动选择文本"); }
+  document.body.removeChild(ta);
+}
+
+/* ========== WebSocket ========== */
+let ws = null, devices = [], activeTid = null, pendingFile = null, isSender = false;
+function connect(){
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onopen = () => ws.send(JSON.stringify({ type:"hello", deviceId, name: myName }));
+  ws.onmessage = ev => handleMsg(JSON.parse(ev.data));
+  ws.onclose = () => setTimeout(connect, 1500);          // 断线自动重连
+  ws.onerror = () => { try { ws.close(); } catch(e){} };
+}
+function handleMsg(m){
+  switch (m.type) {
+    case "devices": devices = m.devices; renderDevices(); renderTargets(); break;
+    case "texts": renderTexts(m.texts); break;
+    case "text": appendText(m.item); break;
+    case "offer": showOffer(m.transfer); break;
+    case "offer_created": $("progName").textContent = m.transfer.filename; showProg("等待对方接受…", 0); break;
+    case "transfer_state": onTransferState(m); break;
+    case "progress": onProgress(m); break;
+  }
+}
+connect();
+$("nickname").addEventListener("change", e => { myName = e.target.value.trim() || DEFAULT_NAME;
+  localStorage.m2c_name = myName; try { ws.close(); } catch(_){} });  // 触发重连让新名字生效
+
+/* ========== 在线设备列表 ========== */
+function renderDevices(){
+  const el = $("devList");
+  if (!devices.length) { el.innerHTML = '<div class="empty">暂无其他设备上线</div>'; return; }
+  el.innerHTML = devices.map(d => `
+    <div class="dev"><span class="dot"></span><span>${esc(d.name)}</span>
+      ${d.id === deviceId ? '<span class="tag">本机</span>' : ""}
+      ${d.pc && d.id !== deviceId ? '<span class="tag">💻 PC</span>' : ""}
+      <span class="ip">${esc(d.ip)}</span></div>`).join("");
+}
+function renderTargets(){
+  const sel = $("targetSelect");
+  const others = devices.filter(d => d.id !== deviceId);
+  sel.innerHTML = others.map(d => `<option value="${d.id}">${esc(d.name)}（${d.pc ? "PC" : "手机"}）</option>`).join("");
+  sel.style.display = others.length ? "block" : "none";
+  updateSendBtn();
+}
+
+/* ========== 选择文件 ========== */
+const dz = $("dropZone");
+dz.addEventListener("click", () => $("fileInput").click());
+["dragover", "dragenter"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("over"); }));
+dz.addEventListener("drop", e => { if (e.dataTransfer.files.length) pickFile(e.dataTransfer.files[0]); });
+$("fileInput").addEventListener("change", e => { if (e.target.files.length) pickFile(e.target.files[0]); });
+let chosenFile = null;
+function pickFile(f){
+  chosenFile = f;
+  $("fileInfo").innerHTML = `📄 <b>${esc(f.name)}</b>（${fmtSize(f.size)}）`;
+  dz.textContent = "重新选择";
+  updateSendBtn();
+}
+function updateSendBtn(){
+  $("sendBtn").disabled = !(chosenFile && devices.some(d => d.id !== deviceId) && !activeTid);
+}
+
+/* ========== 发起传输 ========== */
+$("sendBtn").addEventListener("click", async () => {
+  if (!chosenFile) return;
+  const target = $("targetSelect").value;
+  const targetDev = devices.find(d => d.id === target);
+  if (!targetDev) { toast("请选择接收设备"); return; }
+  const direction = IS_PC ? "to_phone" : "to_pc";
+  try {
+    const res = await fetch("/api/offer", { method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({ direction, target_device_id: target, filename: chosenFile.name,
+                            size: chosenFile.size, mime: chosenFile.type, from_device_id: deviceId }) });
+    const j = await res.json();
+    if (!res.ok) { toast(j.detail || "发送失败"); sfx("failure"); return; }
+    activeTid = j.transferId; isSender = true; pendingFile = chosenFile;
+    $("progCancel").style.visibility = "visible";
+    updateSendBtn();
+  } catch(e){ toast("网络错误：" + e.message); }
+});
+
+async function onTransferState(m){
+  if (m.tid !== activeTid) { if (m.tid) handleInactiveTid(m); return; }
+  if (m.state === "accepted") {
+    if (isSender && pendingFile) startUpload(m.tid, pendingFile);
+    else showProg("对方已接受，等待发送…", 0);
+  } else if (m.state === "rejected") { sfx("failure"); endTransfer("对方拒绝了本次传输"); }
+  else if (m.state === "cancelled") { sfx("failure"); endTransfer("传输已取消"); }
+  else if (m.state === "done") { sfx("success"); endTransfer("✅ 已完成：" + (m.save_path || "已保存")); }
+  else if (m.state === "staged") {
+    sfx("success");
+    if (!IS_PC) { // 手机自动开始下载
+      $("progState").textContent = "对方已准备好，正在下载到手机…";
+      window.location.href = "/api/download/" + m.tid;
+      toast("下载已开始，可在浏览器下载列表查看进度");
+      endTransfer("✅ 文件已交给浏览器下载", false);
+    } else { endTransfer("✅ 文件已在 PC 上待手机下载"); }
+  }
+}
+function handleInactiveTid(m){
+  if (m.state === "done" || m.state === "staged") toast("✅ 文件传输完成");
+}
+function endTransfer(msg, keepPanel = true){
+  toast(msg);
+  if (keepPanel) { $("progState").textContent = msg; }
+  activeTid = null; pendingFile = null; isSender = false;
+  $("progCancel").style.visibility = "visible";
+  setTimeout(() => { $("progPanel").style.display = "none"; }, 4000);
+  updateSendBtn();
+}
+function showProg(text, pct){
+  $("progPanel").style.display = "block";
+  $("progState").textContent = text;
+  $("progFill").style.width = pct + "%";
+}
+function onProgress(m){
+  if (m.tid !== activeTid) return;
+  $("progPanel").style.display = "block";
+  $("progName").textContent = $("progName").textContent || pendingFile?.name || "传输中";
+  const pct = Math.floor(m.received / m.size * 100);
+  $("progFill").style.width = pct + "%";
+  $("progState").textContent = `${fmtSize(m.received)} / ${fmtSize(m.size)}（${pct}%）`;
+  $("progCancel").style.visibility = m.done ? "hidden" : "visible";
+}
+$("progCancel").addEventListener("click", async () => {
+  if (!activeTid) return;
+  await fetch(`/api/cancel/${activeTid}`, { method:"POST", headers:{"Content-Type":"application/json"}, body:"{}" });
+  endTransfer("已取消");
+});
+
+/* ========== 上传（发送方分块） ========== */
+async function startUpload(tid, file){
+  $("progName").textContent = file.name;
+  showProg("准备上传…", 0);
+  let offset = 0;
+  try { const j = await (await fetch("/api/offer/" + tid)).json(); offset = j.received; } catch(e){}
+  while (offset < file.size && activeTid === tid) {
+    const chunk = file.slice(offset, offset + CHUNK);
+    let ok = false;
+    for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+      try {
+        const res = await fetch(`/api/upload/${tid}?offset=${offset}`, { method:"POST", body: chunk });
+        if (res.status === 409) { offset = (await res.json()).received; ok = true; break; }
+        if (!res.ok) throw new Error((await res.json().catch(()=>({}))).detail || res.status);
+        offset = (await res.json()).received; ok = true;
+      } catch (e) {
+        if (attempt === 2) { sfx("failure");
+                              showProg("上传中断，点此继续", Math.floor(offset / file.size * 100));
+                              $("progState").innerHTML = '上传出错：' + esc(e.message) + ' <a href="#" id="resumeLink">点此继续</a>';
+                              $("resumeLink").onclick = ev => { ev.preventDefault(); startUpload(tid, file); };
+                              return; }
+        await new Promise(r => setTimeout(r, 800));
+      }
+    }
+  }
+}
+
+/* ========== 接收确认弹窗 ========== */
+let incoming = null, browsePath = "";
+const mask = $("offerMask");
+mask.addEventListener("click", e => { if (e.target === mask) { /* 不允许点背景关闭，必须明确选择 */ } });
+
+function showOffer(t){
+  incoming = t;
+  $("offerMeta").innerHTML = `<b>${esc(t.from_name)}</b> 想发送：<br>📄 ${esc(t.filename)}<br>大小：${fmtSize(t.size)}`;
+  $("offerAccept").disabled = false;
+  if (t.direction === "to_pc") {
+    $("pcSaveBox").style.display = "block"; $("phoneSaveHint").style.display = "none";
+    $("saveName").value = t.filename; browsePath = defaultDir; loadBrowse(defaultDir);
+  } else {
+    $("pcSaveBox").style.display = "none"; $("phoneSaveHint").style.display = "block";
+  }
+  mask.classList.add("show");
+}
+async function refreshResume(){
+  if (!incoming || incoming.direction !== "to_pc") return;
+  try {
+    const q = new URLSearchParams({ path: browsePath, name: $("saveName").value, size: incoming.size });
+    const j = await (await fetch("/api/resume_check?" + q)).json();
+    $("resumeBox").style.display = j.resumable ? "block" : "none";
+    if (j.resumable) $("resumeDone").textContent = fmtSize(j.received) + " / " + fmtSize(incoming.size);
+  } catch(e) { $("resumeBox").style.display = "none"; }
+}
+async function loadBrowse(path){
+  browsePath = path;
+  try {
+    const j = await (await fetch("/api/browse?path=" + encodeURIComponent(path))).json();
+    $("browsePath").textContent = j.path || "选择磁盘";
+    $("browseUp").style.visibility = (path === "" || j.is_drives) ? "hidden" : "visible";
+    $("browseList").innerHTML = j.entries.map(e =>
+      `<div class="brow" data-path="${esc(e.path)}">📁 ${esc(e.name)}</div>`).join("") || '<div class="brow" style="color:var(--sub)">（空目录）</div>';
+    $("browseList").querySelectorAll(".brow").forEach(el => {
+      el.addEventListener("click", () => { if (el.dataset.path) loadBrowse(el.dataset.path); });
+    });
+    refreshResume();
+  } catch(e){ toast("无法打开目录"); }
+}
+$("browseUp").addEventListener("click", async () => {
+  const cur = $("browsePath").textContent;
+  if (cur === "选择磁盘" || !browsePath) { loadBrowse(""); return; }
+  const m = browsePath.replace(/[\\/]+$/, "").match(/^(.*[\\/])[^\\/]*/);
+  const parent = m ? m[1] : "";
+  loadBrowse(parent.replace(/[\\/]$/, "") || "");
+});
+$("saveName").addEventListener("input", refreshResume);
+
+$("offerReject").addEventListener("click", async () => {
+  if (!incoming) return;
+  await fetch("/api/offer/" + incoming.id + "/decision", { method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({ accept: false }) });
+  incoming = null; mask.classList.remove("show"); toast("已拒绝");
+});
+$("offerAccept").addEventListener("click", async () => {
+  if (!incoming) return;
+  $("offerAccept").disabled = true;
+  const payload = { accept: true };
+  if (incoming.direction === "to_pc") {
+    payload.save_dir = browsePath || "";           // 空 = 默认「下载」目录
+    payload.save_name = $("saveName").value.trim() || incoming.filename;
+    payload.resume = $("resumeBox").style.display === "block" && $("resumeChk").checked;
+    if (!browsePath) payload.save_dir = "";        // 未进入任何磁盘 → 默认目录
+  }
+  try {
+    const res = await fetch("/api/offer/" + incoming.id + "/decision", { method:"POST",
+      headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload) });
+    const j = await res.json();
+    if (!res.ok) { toast(j.detail || "接受失败"); sfx("failure"); $("offerAccept").disabled = false; return; }
+    activeTid = incoming.id; isSender = false; pendingFile = null;
+    $("progName").textContent = incoming.filename;
+    showProg("已接受，等待对方发送…", 0);
+    $("progCancel").style.visibility = "visible";
+    incoming = null; mask.classList.remove("show"); updateSendBtn();
+  } catch(e){ toast("网络错误：" + e.message); $("offerAccept").disabled = false; }
+});
+
+/* ========== 短文本 ========== */
+function renderTexts(list){
+  $("msgList").innerHTML = "";
+  list.slice(-50).forEach(appendText);
+}
+function appendText(item){
+  const mine = item.deviceId === deviceId;
+  const div = document.createElement("div");
+  div.className = "msg " + (mine ? "mine" : "theirs");
+  div.innerHTML = `<div class="who">${esc(item.name)}${mine ? "（我）" : ""}</div>
+                   <div class="bd">${linkify(item.text)}</div>
+                   <button class="cp">复制</button>`;
+  div.querySelector(".cp").addEventListener("click", () => copyText(item.text));
+  $("msgList").appendChild(div);
+  $("msgList").scrollTop = $("msgList").scrollHeight;
+}
+$("textInput").addEventListener("input", e => { $("textCount").textContent = e.target.value.length; });
+async function sendText(){
+  const input = $("textInput"); const text = input.value.trim();
+  if (!text) return;
+  if (text.length > 1000) { toast("超过 1000 字上限"); return; }
+  try {
+    const res = await fetch("/api/texts", { method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({ text, device_id: deviceId }) });
+    if (res.ok) { input.value = ""; $("textCount").textContent = 0; }
+    else toast((await res.json()).detail || "发送失败");
+  } catch(e){ toast("网络错误"); }
+}
+$("textSend").addEventListener("click", sendText);
+$("textInput").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); sendText(); } });
+
+/* ========== PC 页面：二维码 ========== */
+let defaultDir = "";
+fetch("/api/info").then(r => r.json()).then(j => { $("qrImg").src = j.qr; $("lanUrl").textContent = j.url; defaultDir = j.default_dir || ""; });
+</script>
+</body>
+</html>
