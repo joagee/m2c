@@ -210,7 +210,7 @@ def release_lock(t: dict):
 # ------------------------- 页面与二维码 -------------------------
 @app.get("/")
 async def index():
-    return FileResponse(STATIC / "index.html")
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
 @app.get("/api/info")
 async def info():
