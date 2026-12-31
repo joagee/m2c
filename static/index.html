@@ -37,7 +37,9 @@
   .drop { border:2px dashed #cbd5e1; border-radius:10px; padding:18px 10px; text-align:center;
           color:var(--sub); font-size:13px; cursor:pointer; transition:.15s; }
   .drop:hover,.drop.over { border-color:var(--pri); color:var(--pri); background:#eff6ff; }
-  .fileinfo { font-size:13px; margin:8px 2px; word-break:break-all; }
+  .pickrow { display:flex; gap:8px; margin-top:8px; }
+  .pickrow button { flex:1; font-size:13px; padding:7px 10px; }
+  .fileinfo { font-size:13px; margin:8px 2px; word-break:break-all; line-height:1.6; }
   select,button { font-size:14px; border-radius:8px; border:1px solid var(--bd);
                   padding:8px 14px; cursor:pointer; }
   select { background:#fff; width:100%; margin:6px 0; }
@@ -74,6 +76,7 @@
            overflow-y:auto; padding:16px; }
   .modal h3 { font-size:16px; margin-bottom:8px; }
   .modal .meta { font-size:13px; color:var(--sub); margin-bottom:10px; line-height:1.6; word-break:break-all; }
+  .modal .meta ul { margin:4px 0 4px 18px; color:var(--text); }
   .modal .row { display:flex; gap:8px; margin-top:12px; }
   .modal .row button { flex:1; }
   /* 目录浏览器 */
@@ -119,9 +122,14 @@
   <!-- 右栏：传输 + 文本 -->
   <section>
     <div class="card">
-      <h2>发送文件</h2>
-      <div class="drop" id="dropZone">点击选择文件，或把文件拖到这里</div>
-      <input type="file" id="fileInput" hidden>
+      <h2>发送文件 / 文件夹</h2>
+      <div class="drop" id="dropZone">把文件或文件夹拖到这里</div>
+      <div class="pickrow">
+        <button class="btn ghost" id="pickFilesBtn">📄 选择文件（可多选）</button>
+        <button class="btn ghost" id="pickDirBtn">📁 选择文件夹</button>
+      </div>
+      <input type="file" id="fileInput" multiple hidden>
+      <input type="file" id="dirInput" webkitdirectory hidden>
       <div class="fileinfo" id="fileInfo"></div>
       <select id="targetSelect"></select>
       <button class="btn" id="sendBtn" disabled>发送给对方</button>
@@ -158,14 +166,14 @@
         <div class="bpath"><button class="btn ghost" id="browseUp">⬆ 上级</button><span id="browsePath"></span></div>
         <div class="blist" id="browseList"></div>
       </div>
-      <label style="font-size:13px">文件名
+      <label id="saveNameLabel" style="font-size:13px">文件名
         <input id="saveName" style="width:100%;margin-top:4px;border:1px solid var(--bd);border-radius:6px;padding:8px">
       </label>
       <div class="resume" id="resumeBox">
-        <label><input type="checkbox" id="resumeChk" checked> 检测到未完成的传输（已完成 <b id="resumeDone"></b>），从断点继续</label>
+        <label><input type="checkbox" id="resumeChk" checked> <span id="resumeText">检测到未完成的传输，从断点继续</span></label>
       </div>
     </div>
-    <div id="phoneSaveHint" style="display:none;font-size:13px;color:var(--sub)">接受后，浏览器会把文件下载到手机默认下载目录（iOS 可在「下载」中「存储到文件」）。</div>
+    <div id="phoneSaveHint" style="display:none;font-size:13px;color:var(--sub);line-height:1.6">接受后开始下载。</div>
 
     <div class="row">
       <button class="btn danger" id="offerReject">拒绝</button>
@@ -184,6 +192,7 @@ const IS_PC = ["127.0.0.1", "localhost", "::1"].includes(location.hostname);
 const UA = navigator.userAgent;
 const IS_IOS = /iPhone|iPad|iPod/.test(UA) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const IS_ANDROID = /Android/.test(UA);
+const SUPPORT_DIR = "webkitdirectory" in document.createElement("input");
 // 手机浏览器把下载存到哪，网页控制不了；这里按平台告诉用户去哪找
 function whereSavedText(){
   if (IS_IOS) return "保存位置：打开「文件」App →「浏览」里的「下载」文件夹（在 iCloud 云盘还是「我的 iPhone」取决于 设置 → Safari → 下载 → 存储位置）。下载后也能在「文件」里长按文件 →「移动」到任意文件夹。";
@@ -239,8 +248,24 @@ function copyText(t){
   document.body.removeChild(ta);
 }
 
+/* ========== 批次文件名（单文件 / 文件夹 / 多文件） ========== */
+function folderTop(t){
+  const files = (t && t.files) || [];
+  if (files.length < 2) return "";
+  const tops = new Set(files.filter(f => (f.relpath || "").includes("/")).map(f => f.relpath.split("/")[0]));
+  if (tops.size !== 1) return "";
+  const top = [...tops][0];
+  return files.every(f => (f.relpath || "").startsWith(top + "/")) ? top : "";
+}
+function batchLabel(t){
+  if (!t || !t.files || !t.files.length) return "";
+  if (t.files.length === 1) return t.files[0].name;
+  const top = folderTop(t);
+  return top ? `📁 ${top}（${t.files.length} 个文件）` : `${t.files.length} 个文件`;
+}
+
 /* ========== WebSocket ========== */
-let ws = null, devices = [], activeTid = null, pendingFile = null, isSender = false;
+let ws = null, devices = [], activeTid = null, pendingBatch = null, sentFiles = null, isSender = false;
 function connect(){
   ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
   ws.onopen = () => ws.send(JSON.stringify({ type:"hello", deviceId, name: myName }));
@@ -254,7 +279,7 @@ function handleMsg(m){
     case "texts": renderTexts(m.texts); break;
     case "text": appendText(m.item); break;
     case "offer": showOffer(m.transfer); break;
-    case "offer_created": $("progName").textContent = m.transfer.filename; showProg("等待对方接受…", 0); break;
+    case "offer_created": $("progName").textContent = batchLabel(m.transfer); showProg("等待对方接受…", 0); break;
     case "transfer_state": onTransferState(m); break;
     case "progress": onProgress(m); break;
   }
@@ -281,38 +306,88 @@ function renderTargets(){
   updateSendBtn();
 }
 
-/* ========== 选择文件 ========== */
+/* ========== 选择文件 / 文件夹 ========== */
 const dz = $("dropZone");
+const chosen = [];   // [{file, relpath}]
+if (!SUPPORT_DIR) $("pickDirBtn").style.display = "none";   // iPhone Safari 不支持选文件夹
+$("pickFilesBtn").addEventListener("click", () => $("fileInput").click());
+$("pickDirBtn").addEventListener("click", () => $("dirInput").click());
 dz.addEventListener("click", () => $("fileInput").click());
 ["dragover", "dragenter"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add("over"); }));
 ["dragleave", "drop"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("over"); }));
-dz.addEventListener("drop", e => { if (e.dataTransfer.files.length) pickFile(e.dataTransfer.files[0]); });
-$("fileInput").addEventListener("change", e => { if (e.target.files.length) pickFile(e.target.files[0]); });
-let chosenFile = null;
-function pickFile(f){
-  chosenFile = f;
-  $("fileInfo").innerHTML = `📄 <b>${esc(f.name)}</b>（${fmtSize(f.size)}）`;
-  dz.textContent = "重新选择";
+
+dz.addEventListener("drop", async e => {
+  const dt = e.dataTransfer;
+  const entries = [];
+  if (dt.items && dt.items.length && dt.items[0].webkitGetAsEntry) {
+    for (const it of dt.items) { const en = it.webkitGetAsEntry(); if (en) entries.push(en); }
+  }
+  if (entries.length) {
+    const out = [];
+    try { for (const en of entries) await walkEntry(en, out); } catch (err) { toast("读取拖入内容失败"); }
+    if (out.length) setChosen(out);
+  } else if (dt.files.length) {
+    setChosen([...dt.files].map(f => ({ file: f, relpath: f.name })));
+  }
+});
+async function walkEntry(entry, out){
+  if (entry.isFile) {
+    await new Promise((res, rej) => entry.file(f => {
+      out.push({ file: f, relpath: entry.fullPath.replace(/^\//, "") }); res();
+    }, rej));
+  } else if (entry.isDirectory) {
+    const reader = entry.createReader();
+    while (true) {
+      const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+      if (!batch.length) break;
+      for (const en of batch) await walkEntry(en, out);
+    }
+  }
+}
+$("fileInput").addEventListener("change", e => {
+  if (e.target.files.length) setChosen([...e.target.files].map(f => ({ file: f, relpath: f.name })));
+  e.target.value = "";
+});
+$("dirInput").addEventListener("change", e => {
+  if (e.target.files.length) setChosen([...e.target.files].map(f => ({ file: f, relpath: f.webkitRelativePath || f.name })));
+  e.target.value = "";
+});
+function setChosen(items){
+  chosen.length = 0; chosen.push(...items);
+  renderFileInfo();
+  dz.textContent = "重新选择（点此选文件，或继续拖入）";
   updateSendBtn();
 }
+function renderFileInfo(){
+  const el = $("fileInfo");
+  if (!chosen.length) { el.innerHTML = ""; return; }
+  const total = chosen.reduce((s, x) => s + x.file.size, 0);
+  const meta = { files: chosen.map(x => ({ name: x.file.name, relpath: x.relpath, size: x.file.size })) };
+  if (chosen.length === 1) { el.innerHTML = `📄 <b>${esc(chosen[0].relpath)}</b>（${fmtSize(total)}）`; return; }
+  const top = folderTop(meta);
+  const head = top ? `📁 <b>${esc(top)}</b> 文件夹，共 ${chosen.length} 个文件` : `📄 已选 <b>${chosen.length}</b> 个文件`;
+  const names = chosen.slice(0, 4).map(x => esc(x.relpath)).join("<br>");
+  el.innerHTML = `${head}（共 ${fmtSize(total)}）<div style="color:var(--sub);font-size:12px;margin-top:4px">${names}${chosen.length > 4 ? `<br>… 还有 ${chosen.length - 4} 个` : ""}</div>`;
+}
 function updateSendBtn(){
-  $("sendBtn").disabled = !(chosenFile && devices.some(d => d.id !== deviceId) && !activeTid);
+  $("sendBtn").disabled = !(chosen.length && devices.some(d => d.id !== deviceId) && !activeTid);
 }
 
 /* ========== 发起传输 ========== */
 $("sendBtn").addEventListener("click", async () => {
-  if (!chosenFile) return;
+  if (!chosen.length) return;
   const target = $("targetSelect").value;
   const targetDev = devices.find(d => d.id === target);
   if (!targetDev) { toast("请选择接收设备"); return; }
   const direction = IS_PC ? "to_phone" : "to_pc";
+  const files = chosen.map(x => ({ name: x.file.name, relpath: x.relpath, size: x.file.size, mime: x.file.type }));
   try {
     const res = await fetch("/api/offer", { method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({ direction, target_device_id: target, filename: chosenFile.name,
-                            size: chosenFile.size, mime: chosenFile.type, from_device_id: deviceId }) });
+      body: JSON.stringify({ direction, target_device_id: target, files, from_device_id: deviceId }) });
     const j = await res.json();
     if (!res.ok) { toast(j.detail || "发送失败"); sfx("failure"); return; }
-    activeTid = j.transferId; isSender = true; pendingFile = chosenFile;
+    activeTid = j.transferId; isSender = true;
+    sentFiles = chosen.slice(); pendingBatch = { files };
     $("progCancel").style.visibility = "visible";
     updateSendBtn();
   } catch(e){ toast("网络错误：" + e.message); }
@@ -321,18 +396,26 @@ $("sendBtn").addEventListener("click", async () => {
 async function onTransferState(m){
   if (m.tid !== activeTid) { if (m.tid) handleInactiveTid(m); return; }
   if (m.state === "accepted") {
-    if (isSender && pendingFile) startUpload(m.tid, pendingFile);
+    if (isSender && sentFiles) uploadAll(m.tid, sentFiles);
     else showProg("对方已接受，等待发送…", 0);
+  } else if (m.state === "packing") {
+    showProg("接收完成，正在打包成 zip…", 100);
   } else if (m.state === "rejected") { sfx("failure"); endTransfer("对方拒绝了本次传输"); }
   else if (m.state === "cancelled") { sfx("failure"); endTransfer("传输已取消"); }
-  else if (m.state === "done") { sfx("success"); endTransfer("✅ 已完成：" + (m.save_path || "已保存")); }
-  else if (m.state === "staged") {
+  else if (m.state === "done") {
+    sfx("success");
+    const where = m.count > 1
+      ? `✅ 已完成：${m.count} 个文件 → ${m.save_path || "已保存"}`
+      : "✅ 已完成：" + (m.save_path || "已保存");
+    endTransfer(where);
+  } else if (m.state === "staged") {
     sfx("success");
     if (!IS_PC) { // 手机自动开始下载
       $("progState").textContent = "对方已准备好，正在下载到手机…";
-      const fname = $("progName").textContent || "";
+      const zip = m.count > 1;
+      const label = zip ? `${m.zip_name || "m2c_files.zip"}（压缩包，含 ${m.count} 个文件）` : ($("progName").textContent || "");
       window.location.href = "/api/download/" + m.tid;
-      $("saveHintBox").innerHTML = `📁 已开始下载：<b>${esc(fname)}</b><br>${whereSavedText()}`;
+      $("saveHintBox").innerHTML = `📁 已开始下载：<b>${esc(label)}</b><br>${zip ? "打开压缩包即可看到全部文件（保持原有文件夹结构）。<br>" : ""}${whereSavedText()}`;
       $("saveHintBox").style.display = "block";   // 常驻显示，直到下一次传输
       toast("下载已开始，浏览器下载列表可看进度");
       endTransfer("✅ 文件已交给浏览器下载", false);
@@ -345,9 +428,9 @@ function handleInactiveTid(m){
 function endTransfer(msg, keepPanel = true){
   toast(msg);
   if (keepPanel) { $("progState").textContent = msg; }
-  activeTid = null; pendingFile = null; isSender = false;
+  activeTid = null; pendingBatch = null; sentFiles = null; isSender = false;
   $("progCancel").style.visibility = "visible";
-  setTimeout(() => { $("progPanel").style.display = "none"; }, 4000);
+  setTimeout(() => { $("progPanel").style.display = "none"; }, 5000);
   updateSendBtn();
 }
 function showProg(text, pct){
@@ -358,10 +441,11 @@ function showProg(text, pct){
 function onProgress(m){
   if (m.tid !== activeTid) return;
   $("progPanel").style.display = "block";
-  $("progName").textContent = $("progName").textContent || pendingFile?.name || "传输中";
   const pct = Math.floor(m.received / m.size * 100);
   $("progFill").style.width = pct + "%";
-  $("progState").textContent = `${fmtSize(m.received)} / ${fmtSize(m.size)}（${pct}%）`;
+  $("progState").textContent =
+    (m.fileCount > 1 ? `第 ${m.fileIndex + 1}/${m.fileCount} 个：${m.fileName} · ` : "") +
+    `${fmtSize(m.received)} / ${fmtSize(m.size)}（${pct}%）`;
   $("progCancel").style.visibility = m.done ? "hidden" : "visible";
 }
 $("progCancel").addEventListener("click", async () => {
@@ -370,28 +454,40 @@ $("progCancel").addEventListener("click", async () => {
   endTransfer("已取消");
 });
 
-/* ========== 上传（发送方分块） ========== */
-async function startUpload(tid, file){
-  $("progName").textContent = file.name;
+/* ========== 上传（发送方按文件顺序分块） ========== */
+async function uploadAll(tid, batch){
   showProg("准备上传…", 0);
-  let offset = 0;
-  try { const j = await (await fetch("/api/offer/" + tid)).json(); offset = j.received; } catch(e){}
-  while (offset < file.size && activeTid === tid) {
-    const chunk = file.slice(offset, offset + CHUNK);
-    let ok = false;
-    for (let attempt = 0; attempt < 3 && !ok; attempt++) {
-      try {
-        const res = await fetch(`/api/upload/${tid}?offset=${offset}`, { method:"POST", body: chunk });
-        if (res.status === 409) { offset = (await res.json()).received; ok = true; break; }
-        if (!res.ok) throw new Error((await res.json().catch(()=>({}))).detail || res.status);
-        offset = (await res.json()).received; ok = true;
-      } catch (e) {
-        if (attempt === 2) { sfx("failure");
-                              showProg("上传中断，点此继续", Math.floor(offset / file.size * 100));
-                              $("progState").innerHTML = '上传出错：' + esc(e.message) + ' <a href="#" id="resumeLink">点此继续</a>';
-                              $("resumeLink").onclick = ev => { ev.preventDefault(); startUpload(tid, file); };
-                              return; }
-        await new Promise(r => setTimeout(r, 800));
+  let st;
+  try { st = await (await fetch("/api/offer/" + tid)).json(); } catch(e){ return; }
+  if (!st || !st.files) return;
+  const total = st.size, count = batch.length;
+  for (let i = 0; i < count && activeTid === tid; i++) {
+    if (st.files[i].done) continue;
+    const file = batch[i].file;
+    let offset = st.files[i].received;
+    while (offset < file.size && activeTid === tid) {
+      const chunk = file.slice(offset, offset + CHUNK);
+      let ok = false;
+      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+        try {
+          const res = await fetch(`/api/upload/${tid}?index=${i}&offset=${offset}`, { method:"POST", body: chunk });
+          if (res.status === 409) { offset = (await res.json()).received; ok = true; break; }
+          if (!res.ok) throw new Error((await res.json().catch(()=>({}))).detail || res.status);
+          const j = await res.json();
+          offset = j.received; ok = true;
+          onProgress({ tid, received: j.totalReceived, size: total, done: j.allDone,
+                       fileIndex: i, fileCount: count, fileName: file.name });
+        } catch (e) {
+          if (attempt === 2) {
+            sfx("failure");
+            showProg("上传中断，点此继续", Math.floor(offset / file.size * 100));
+            $("progState").innerHTML = `上传出错（第 ${i + 1}/${count} 个：${esc(file.name)}）：` + esc(e.message) +
+              ' <a href="#" id="resumeLink">点此继续</a>';
+            $("resumeLink").onclick = ev => { ev.preventDefault(); uploadAll(tid, batch); };
+            return;
+          }
+          await new Promise(r => setTimeout(r, 800));
+        }
       }
     }
   }
@@ -402,27 +498,47 @@ let incoming = null, browsePath = "";
 const mask = $("offerMask");
 mask.addEventListener("click", e => { if (e.target === mask) { /* 不允许点背景关闭，必须明确选择 */ } });
 
+function offerSummary(t){
+  const files = t.files || [];
+  const shown = files.slice(0, 5);
+  let html = `<b>${esc(t.from_name)}</b> 想发送 ${files.length} 个文件：`;
+  if (folderTop(t)) html = `<b>${esc(t.from_name)}</b> 想发送文件夹 <b>📁 ${esc(folderTop(t))}</b>（${files.length} 个文件）：`;
+  html += "<ul>" + shown.map(f => `<li>${esc(f.relpath)}（${fmtSize(f.size)}）</li>`).join("") + "</ul>";
+  if (files.length > shown.length) html += `<div>… 还有 ${files.length - shown.length} 个</div>`;
+  html += `<div>总大小：${fmtSize(t.size)}</div>`;
+  return html;
+}
 function showOffer(t){
   incoming = t;
-  $("offerMeta").innerHTML = `<b>${esc(t.from_name)}</b> 想发送：<br>📄 ${esc(t.filename)}<br>大小：${fmtSize(t.size)}`;
+  $("offerMeta").innerHTML = offerSummary(t);
   $("offerAccept").disabled = false;
   $("saveHintBox").style.display = "none";   // 新传输来了，收起上一次的保存位置提示
   if (t.direction === "to_pc") {
     $("pcSaveBox").style.display = "block"; $("phoneSaveHint").style.display = "none";
-    $("saveName").value = t.filename; browsePath = defaultDir; loadBrowse(defaultDir);
+    $("saveNameLabel").style.display = t.count === 1 ? "block" : "none";
+    $("saveName").value = t.count === 1 ? t.files[0].name : "";
+    browsePath = defaultDir; loadBrowse(defaultDir);
   } else {
     $("pcSaveBox").style.display = "none"; $("phoneSaveHint").style.display = "block";
-    $("phoneSaveHint").innerHTML = "接受后开始下载。<br>" + whereSavedText();
+    $("phoneSaveHint").innerHTML = (t.count > 1 ? `接受后开始下载（${t.count} 个文件会打成一个 zip 压缩包）。<br>` : "接受后开始下载。<br>") + whereSavedText();
   }
   mask.classList.add("show");
 }
 async function refreshResume(){
   if (!incoming || incoming.direction !== "to_pc") return;
   try {
-    const q = new URLSearchParams({ path: browsePath, name: $("saveName").value, size: incoming.size });
-    const j = await (await fetch("/api/resume_check?" + q)).json();
-    $("resumeBox").style.display = j.resumable ? "block" : "none";
-    if (j.resumable) $("resumeDone").textContent = fmtSize(j.received) + " / " + fmtSize(incoming.size);
+    const files = incoming.files.map(f => ({ relpath: f.relpath, size: f.size }));
+    const res = await fetch("/api/resume_check", { method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({ save_dir: browsePath || "", files }) });
+    const j = await res.json();
+    const ok = res.ok && j.resumable;
+    $("resumeBox").style.display = ok ? "block" : "none";
+    if (ok) {
+      const parts = [];
+      if (j.doneCount > 0) parts.push(`已传完 ${j.doneCount}/${j.count} 个`);
+      parts.push(`${fmtSize(j.received)} / ${fmtSize(j.total)}`);
+      $("resumeText").textContent = `检测到未完成的传输（${parts.join("，")}），从断点继续`;
+    }
   } catch(e) { $("resumeBox").style.display = "none"; }
 }
 async function loadBrowse(path){
@@ -457,20 +573,20 @@ $("offerReject").addEventListener("click", async () => {
 $("offerAccept").addEventListener("click", async () => {
   if (!incoming) return;
   $("offerAccept").disabled = true;
+  const cur = incoming;
   const payload = { accept: true };
-  if (incoming.direction === "to_pc") {
-    payload.save_dir = browsePath || "";           // 空 = 默认「下载」目录
-    payload.save_name = $("saveName").value.trim() || incoming.filename;
+  if (cur.direction === "to_pc") {
+    payload.save_dir = browsePath || "";
+    if (cur.count === 1) payload.save_name = $("saveName").value.trim() || cur.files[0].name;
     payload.resume = $("resumeBox").style.display === "block" && $("resumeChk").checked;
-    if (!browsePath) payload.save_dir = "";        // 未进入任何磁盘 → 默认目录
   }
   try {
-    const res = await fetch("/api/offer/" + incoming.id + "/decision", { method:"POST",
+    const res = await fetch("/api/offer/" + cur.id + "/decision", { method:"POST",
       headers:{"Content-Type":"application/json"}, body: JSON.stringify(payload) });
     const j = await res.json();
     if (!res.ok) { toast(j.detail || "接受失败"); sfx("failure"); $("offerAccept").disabled = false; return; }
-    activeTid = incoming.id; isSender = false; pendingFile = null;
-    $("progName").textContent = incoming.filename;
+    activeTid = cur.id; isSender = false; sentFiles = null; pendingBatch = null;
+    $("progName").textContent = batchLabel(cur);
     showProg("已接受，等待对方发送…", 0);
     $("progCancel").style.visibility = "visible";
     incoming = null; mask.classList.remove("show"); updateSendBtn();
